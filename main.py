@@ -4,36 +4,39 @@ import pymeshlab
 import igl
 import numpy as np
 import os
+#import pyglet
 
-# Пути к файлам
-NORMAL_PATH = "Model1.obj"
-HOLE_PATH = "Model1.obj"
-
-def create_models():
-    """Создает тестовые модели: целую и с дыркой."""
-    # 1. Целый куб 1x1x1 (Volume=1.0, Area=6.0)
-    mesh = trimesh.creation.box(extents=(1,1,1))
-    mesh.export(NORMAL_PATH)
-    
-    # 2. Куб с дыркой (удаляем один треугольник)
-    mesh.faces = mesh.faces[1:] 
-    mesh.export(HOLE_PATH)
-    print(f"Generated test models: {NORMAL_PATH} and {HOLE_PATH}")
+# function to compute triangle areas 
+def compute_triangle_areas(vertices, faces):
+    A = vertices[faces[:, 0]]
+    B = vertices[faces[:, 1]]
+    C = vertices[faces[:, 2]]
+    AB = B - A
+    AC = C - A
+    cross_prod = np.cross(AB, AC)
+    triangle_areas = 0.5 * np.linalg.norm(cross_prod, axis=1)
+    return triangle_areas
 
 def check_trimesh(path):
     print(f"--- Trimesh on {path} ---")
     try:
-        mesh = trimesh.load(path)
-        is_watertight = mesh.is_watertight
-        print(f"Is Watertight: {is_watertight}")
-        print(f"Area: {mesh.area:.4f}")
+        # Load
+        mesh = trimesh.load_mesh(path)
         
-        # Trimesh пытается считать объем всегда, используя разные методы
-        if is_watertight:
-            print(f"Volume: {mesh.volume:.4f}")
-        else:
-            # Для отчета: Trimesh может вернуть приближенное значение или Convex Hull
-            print(f"Volume (Non-watertight): {mesh.volume:.4f}") 
+        # Calculate
+        per_triangle_areas = mesh.area_faces
+        total_area = mesh.area
+        is_watertight = mesh.is_watertight
+        
+       
+        print(f"First 5 triangle areas: {per_triangle_areas[:5]}")
+        print(f"Total Area: {total_area:.4f}")
+        print(f"Vertices shape: {mesh.vertices.shape}")
+        print(f"Faces shape: {mesh.faces.shape}")
+        print(f"Is Watertight: {is_watertight}")
+        print(f"Volume: {mesh.volume:.4f}")
+        
+
     except Exception as e:
         print(f"Error: {e}")
     print("")
@@ -41,17 +44,27 @@ def check_trimesh(path):
 def check_open3d(path):
     print(f"--- Open3D on {path} ---")
     try:
+        # Load
         mesh = o3d.io.read_triangle_mesh(path)
-        is_watertight = mesh.is_watertight()
-        print(f"Is Watertight: {is_watertight}")
-        print(f"Area: {mesh.get_surface_area():.4f}")
         
-        # Open3D строг к топологии
-        if is_watertight:
-            print(f"Volume: {mesh.get_volume():.4f}")
-        else:
-            # Обычно возвращает ошибку или 0
-            print(f"Volume (Non-watertight): {mesh.get_volume():.4f}")
+        # Calculate
+        vertices = np.asarray(mesh.vertices)
+        faces = np.asarray(mesh.triangles)
+        
+        # Custom Area Calculation
+        triangle_areas = compute_triangle_areas(vertices, faces)
+        total_area = mesh.get_surface_area()
+        is_watertight = mesh.is_watertight()
+
+        
+        print(f"First 5 triangle areas: {triangle_areas[:5]}")
+        print(f"Total Area: {total_area:.4f}")
+        print(f"Vertices shape: {vertices.shape}")
+        print(f"Faces shape: {faces.shape}")
+        print(f"Is Watertight: {is_watertight}")
+        print(f"Volume: {mesh.get_volume():.4f}")
+       
+
     except Exception as e:
         print(f"Error: {e}")
     print("")
@@ -59,66 +72,100 @@ def check_open3d(path):
 def check_libigl(path):
     print(f"--- LibIGL on {path} ---")
     try:
+        # Load
         v, f = igl.read_triangle_mesh(path)
         
-        # 1. Площадь
-        dbl_area = igl.doublearea(v, f)
-        total_area = np.sum(dbl_area) / 2.0
-        print(f"Area: {total_area:.4f}")
+        # Calculate Areas
+        areas = igl.doublearea(v, f) / 2.0
+        total_area = np.sum(areas)
         
-        # 2. Объем (Custom Implementation: Signed Volume)
-        # V = 1/6 * sum( p1 . (p2 x p3) )
+        # Calculate Watertightness
+        is_manifold = igl.is_edge_manifold(f)
+        boundary = igl.boundary_loop(f)
+        is_closed = (len(boundary) == 0)
+        is_watertight = is_manifold and is_closed
+        
+        # Calculate Volume
         v1 = v[f[:, 0]]
         v2 = v[f[:, 1]]
         v3 = v[f[:, 2]]
         cross_prod = np.cross(v2, v3)
-        signed_volumes = np.einsum('ij,ij->i', v1, cross_prod) / 6.0
-        total_volume = np.sum(signed_volumes)
-        
-        # Берем абсолютное значение, так как ориентация граней может влиять на знак
-        print(f"Volume (Custom Math): {abs(total_volume):.4f}")
-        
+        signed_volumes = v1*cross_prod / 6.0
+        total_volume = abs(np.sum(signed_volumes))
+
+
+        print(f"First 5 triangle areas: {areas[:5]}")
+        print(f"Total Area: {total_area:.4f}")
+        print(f"Vertices shape: {v.shape}")
+        print(f"Faces shape: {f.shape}")
+        print(f"Is Watertight: {is_watertight}")
+        print(f"Volume : {total_volume:.4f}")
+
     except Exception as e:
         print(f"Error: {e}")
     print("")
 
 def check_pymeshlab(path):
+
     print(f"--- PyMeshLab on {path} ---")
     try:
+        # Load
         ms = pymeshlab.MeshSet()
         ms.load_new_mesh(path)
-        
-        # ИСПОЛЬЗУЕМ НАЙДЕННУЮ ФУНКЦИЮ
         out_dict = ms.get_geometric_measures()
-        
-        # Ключи могут немного отличаться, используем .get() для безопасности
+        # Calculate Areas, Volume, Watertightness
+        m= ms.current_mesh()
+        vertices = m.vertex_matrix()
+        faces = m.face_matrix()
+        # Areas
+        areas= compute_triangle_areas(vertices, faces)
         area = out_dict.get('surface_area', 0)
+        # Volume
         volume = out_dict.get('mesh_volume', 0)
-        
+        # Watertightness
+        measures = ms.get_topological_measures()
+        boundary_edges = measures['boundary_edges']
+
+        print(f"First 5 triangle areas: {areas[:5]}")
         print(f"Area: {area:.4f}")
+        print(f"Vertices shape: {(vertices.shape)}")
+        print(f"Faces shape: {(faces.shape)}")
+        print(f"Watertight: {boundary_edges == 0}")
         print(f"Volume: {volume:.4f}")
-        
+
     except Exception as e:
+
         print(f"Error: {e}")
+
     print("")
+def showmesh(path):
+    try:
+        mesh = o3d.io.read_triangle_mesh(path)
+        mesh.compute_vertex_normals()
+        o3d.visualization.draw_geometries([mesh], 
+                                          window_name=f"Viewer: {path}",
+                                          width=1024, height=768)
+    except Exception as e:
+        print(f"Visualization error: {e}")
 
 if __name__ == "__main__":
-    #create_models()
+    formats = ["teapot.stl", "Model1.obj", "sphere.ply", "torus.STL","not_convex.obj", "cylinder.stl","monkey.glb","cubevc.glb"] 
+    for fmt in formats:
+        if os.path.exists(fmt):
+            print(f"Testing format: {fmt}")
+            print("="*40)
+            check_trimesh(fmt)
+            check_open3d(fmt)
+            check_libigl(fmt)
+            check_pymeshlab(fmt)
+            #showmesh(fmt)
+
+   # print("\n" + "="*40)
+    #print("TEST 1: SOLID MESH (Watertight)")
+    #print("="*40)
+    #check_trimesh(NORMAL_PATH)
+    #check_open3d(NORMAL_PATH)
+    #check_libigl(NORMAL_PATH)
+    #check_pymeshlab(NORMAL_PATH)
     
-    print("\n" + "="*40)
-    print("TEST 1: SOLID MESH (Watertight)")
-    print("Expected: Area ~ 6.0, Volume ~ 1.0")
-    print("="*40)
-    check_trimesh(NORMAL_PATH)
-    check_open3d(NORMAL_PATH)
-    check_libigl(NORMAL_PATH)
-    check_pymeshlab(NORMAL_PATH)
-    
-    print("\n" + "="*40)
-    print("TEST 2: HOLEY MESH (Limitation Analysis)")
-    print("We removed 1 triangle. Volume should be WRONG or FAIL.")
-    print("="*40)
-    check_trimesh(HOLE_PATH)
-    check_open3d(HOLE_PATH)
-    check_libigl(HOLE_PATH)
-    check_pymeshlab(HOLE_PATH)
+   
